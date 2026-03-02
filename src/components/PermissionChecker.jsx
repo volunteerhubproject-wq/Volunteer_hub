@@ -1,55 +1,63 @@
-// src/components/PermissionChecker.jsx - קוד סופי ותקין
-
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth0 } from '@auth0/auth0-react';
-import { jwtDecode } from 'jwt-decode'; // ייתכן ויהיה צורך בהתקנה: npm install jwt-decode
+import { jwtDecode } from 'jwt-decode';
 
 const PermissionChecker = () => {
-    const { getAccessTokenSilently, user } = useAuth0();
-    const [userPermissions, setUserPermissions] = React.useState([]);
+    const { getAccessTokenSilently, isAuthenticated } = useAuth0();
+    const [userPermissions, setUserPermissions] = useState([]);
+    const [tokenData, setTokenData] = useState(null);
 
-    React.useEffect(() => {
+    useEffect(() => {
         const fetchPermissions = async () => {
+            if (!isAuthenticated) return;
             try {
                 const token = await getAccessTokenSilently({
                     authorizationParams: {
-                        audience: 'https://abiroteam.com/api', 
-                        scope: 'openid profile email read:current_user update:current_user_metadata'
+                        audience: 'https://abiroteam.com/api',
+                        // מבקשים את כל ה-scopes כדי לראות אותם בבדיקה
+                        scope: 'read:users create:users write:updates write:tasks delete:tasks delete:updates'
                     }
                 });
                 
-                // 🚨 קבלת ההרשאות ישירות מהטוקן (הכי פשוט והכי נכון)
-                const decodedToken = jwtDecode(token); // זה יראה את ה-Payload ששלחת
-                
-                // 🚨 הנתיב הנכון הוא 'permissions' ולא ה-claim המותאם אישית
-                const permissions = decodedToken.permissions || user.permissions || [];
-                
-                setUserPermissions(permissions);
+                const decoded = jwtDecode(token);
+                setTokenData(decoded);
+                setUserPermissions(decoded.permissions || []);
             } catch (error) {
-                console.error("Failed to fetch permissions:", error);
-                setUserPermissions(["Error loading permissions"]);
+                console.error("Error decoding token:", error);
+                setUserPermissions(["שגיאה בטעינת הרשאות"]);
             }
         };
         fetchPermissions();
-    }, [getAccessTokenSilently, user]);
+    }, [getAccessTokenSilently, isAuthenticated]);
 
-    // בדיקה: האם יש למשתמש הרשאה ספציפית?
-    const canCreateUsers = userPermissions.includes('create:users'); 
-    
+    if (!isAuthenticated) return null;
+
     return (
-        <div style={{ marginTop: '20px', borderTop: '1px solid black', paddingTop: '10px', backgroundColor: '#fff' }}>
-            <h2>בדיקת הרשאות (RBAC)</h2>
+        <div style={{ margin: '20px', padding: '15px', border: '2px dashed #ccc', backgroundColor: '#fff', direction: 'rtl', textAlign: 'right' }}>
+            <h3 style={{ color: '#d63384' }}>🛠 כלי בדיקת הרשאות (Debug Mode)</h3>
             
-            {canCreateUsers ? (
-                <p style={{ color: 'darkgreen', fontWeight: 'bold' }}>✅ מנהל: יש לך הרשאה ליצור משתמשים.</p>
-            ) : (
-                 <p style={{ color: 'red', fontWeight: 'bold' }}>❌ אין הרשאה ליצור משתמשים.</p>
-            )}
-
-            <h4 style={{ textDecoration: 'underline' }}>כל ההרשאות שהתקבלו:</h4>
-            <ul style={{ listStyleType: 'none', padding: 0 }}>
-                {userPermissions.map(p => <li key={p}>{p}</li>)}
-            </ul>
+            <div style={{ display: 'flex', gap: '20px' }}>
+                <div>
+                    <strong>הרשאות פעילות בטוקן:</strong>
+                    <ul style={{ color: 'blue', fontWeight: 'bold' }}>
+                        {userPermissions.map(p => <li key={p}>{p}</li>)}
+                        {userPermissions.length === 0 && <li>אין הרשאות (משתמש רגיל / מתנדב)</li>}
+                    </ul>
+                </div>
+                
+                <div style={{ borderRight: '1px solid #eee', paddingRight: '20px' }}>
+                    <strong>סטטוס זיהוי:</strong>
+                    <p>אדמין: {userPermissions.includes('admin') || userPermissions.includes('create:users') ? '✅ כן' : '❌ לא'}</p>
+                    <p>יכול למחוק: {userPermissions.includes('delete:tasks') ? '✅ כן' : '❌ לא'}</p>
+                </div>
+            </div>
+            
+            <details>
+                <summary style={{ cursor: 'pointer', color: '#666' }}>צפייה ב-Token המלא (Raw Data)</summary>
+                <pre style={{ fontSize: '10px', backgroundColor: '#f4f4f4', padding: '10px' }}>
+                    {JSON.stringify(tokenData, null, 2)}
+                </pre>
+            </details>
         </div>
     );
 };

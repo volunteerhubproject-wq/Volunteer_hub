@@ -1,105 +1,140 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import { ManagementClient } from 'auth0';
+import { auth } from 'express-oauth2-jwt-bearer';
+import fetch from 'node-fetch';
 
 dotenv.config();
 
 const app = express();
 const PORT = 4000;
 
-// Initialize the Auth0 Management Client with M2M credentials
-const auth0 = new ManagementClient({
-  domain: process.env.AUTH0_M2M_DOMAIN,
-  clientId: process.env.AUTH0_M2M_CLIENT_ID,
-  clientSecret: process.env.AUTH0_M2M_CLIENT_SECRET,
-  audience: `https://${process.env.AUTH0_M2M_DOMAIN}/api/v2/`,
-  protocol: 'https' 
-});
+// --- Content Storage (In-Memory) ---
+let updatesStore = [];
+let tasksStore = [];
 
-// CORS Configuration
+// --- עדכון הקישורים האמיתיים שלך כאן ---
+let linksStore = [
+    { 
+        id: 1, 
+        title: "לוח משמרות", 
+        url: "https://docs.google.com/spreadsheets/d/1TaiD157tnEoKFYMf98FxB6A8IYgdSXe2ZpH60gBraWc/edit?usp=drive_web&ouid=101441989612731276282" 
+    },
+    { 
+        id: 2, 
+        title: "סיסמאות רלוונטיות", 
+        url: "https://docs.google.com/document/d/1_peu6IaA55T_EWSo1GIgMs0jTzNj6tactJdrEA8WP1M/edit?usp=drive_web&ouid=101441989612731276282" 
+    }
+];
+
 app.use(cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    origin: [
+        'https://reimagined-train-pj5944jxp6r9367xq-3000.app.github.dev', 
+        'https://reimagined-train-pj5944jxp6r9367xq-3000.preview.app.github.dev'
+    ],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true
 }));
 app.use(express.json());
 
-// API Endpoint for creating a new user
-app.post('/api/users', async (req, res) => {
-    
-    // Retrieve data from the frontend form
-    const { email, password, roleId } = req.body; 
+const jwtCheck = auth({
+    audience: process.env.AUTH0_API_IDENTIFIER,
+    issuerBaseURL: `https://${process.env.AUTH0_M2M_DOMAIN}/`,
+    tokenSigningAlg: 'RS256'
+});
 
-    if (!email || !password || !roleId) {
-        return res.status(400).json({ 
-            message: "Error: Email, password, and role are required.", 
-            errorCode: "missing_fields"
-        });
+const checkScope = (scope) => (req, res, next) => {
+    const permissions = req.auth?.payload?.permissions || [];
+    const scopesArray = Array.isArray(scope) ? scope : [scope];
+    if (scopesArray.some(s => permissions.includes(s))) {
+        next();
+    } else {
+        res.status(403).json({ message: "Forbidden" });
     }
+};
 
-    let newUser; // Declared outside try block for scope access
-
+// --- MONDAY API ---
+app.get('/api/monday/items', jwtCheck, async (req, res) => {
+    const query = `query { boards (ids: ${process.env.MONDAY_BOARD_ID}) { items_page (limit: 50) { items { id name created_at column_values { text column { title } } } } } }`;
     try {
-        // 1. Create the user
-        newUser = await auth0.users.create({
-            email: email,
-            password: password,
-            connection: "Username-Password-Authentication",
-            email_verified: true, 
+        const response = await fetch("https://api.monday.com/v2", {
+            method: 'POST',
+            headers: { 
+                'Content-Type': 'application/json', 
+                'Authorization': `Bearer ${process.env.MONDAY_API_KEY}`, 
+                'API-Version': '2023-10' 
+            },
+            body: JSON.stringify({ query })
         });
-
-    } catch (createError) {
-        // Handle errors that prevent user creation (409 Conflict, PasswordStrength)
-        let errorMessage = "Unknown server error.";
-        
-        console.error("❌ Critical error during user creation:", createError);
-
-        if (createError.statusCode === 409) {
-             errorMessage = "The email already exists in the system. Please use a different email.";
-             return res.status(409).json({ 
-                 message: "Failed to create user in Auth0", 
-                 error: errorMessage 
-             });
-        }
-        if (createError.message && createError.message.includes('PasswordStrengthError')) {
-             errorMessage = "Password is too weak. Requires mixed case, numbers, and special characters.";
-             return res.status(400).json({ message: "Failed to create user in Auth0", error: errorMessage });
-        }
-        
-        return res.status(500).json({ message: "Failed to create user in Auth0", error: createError.message });
-    }
-
-    // 2. User creation succeeded. Attempt role assignment.
-    try {
-        // 🚨 FIX: The correct function call using the users object in the SDK
-        await auth0.users.assignRoles({ id: newUser.user_id }, { roles: [roleId] });
-
-        console.log(`✅ User ${newUser.user_id} created and role assigned.`);
-        
-        // Final success response
-        res.status(201).json({ 
-            message: "User successfully created and role assigned!", 
-            user_id: newUser.user_id 
-        });
-
-    } catch (roleError) {
-        // Handle errors in role assignment ONLY (e.g., missing M2M scope)
-        console.error(`⚠️ Role assignment failed for user ${newUser.user_id}:`, roleError.message);
-        
-        let warningMessage = "User created successfully, but role assignment failed. Please verify 'update:users' scope on M2M.";
-        
-        // Return 201 (Success) but with a clear warning/error message about the role
-        res.status(201).json({
-            message: "User created successfully with warning.",
-            user_id: newUser.user_id,
-            warning: warningMessage,
-            role_error_details: roleError.message 
-        });
+        const result = await response.json();
+        res.json(result.data?.boards[0]?.items_page?.items || []);
+    } catch (error) {
+        res.status(500).json({ message: "Monday Error" });
     }
 });
 
-// Start the server
-app.listen(PORT, () => {
-    console.log(`🚀 Server connected to Auth0 and listening on port ${PORT}`);
+// --- LINKS ---
+app.get('/api/links', jwtCheck, (req, res) => res.json(linksStore));
+
+// --- UPDATES & TASKS ---
+app.get('/api/updates', jwtCheck, (req, res) => res.json(updatesStore));
+app.post('/api/updates', jwtCheck, (req, res) => {
+    const newUpdate = { 
+        id: 'u' + Date.now(), 
+        title: req.body.title || 'עדכון חדש',
+        text: req.body.text, 
+        authorName: req.body.authorName || 'אנונימי', 
+        date: new Date() 
+    };
+    updatesStore.unshift(newUpdate);
+    res.status(201).json(newUpdate);
 });
+app.delete('/api/updates/:id', jwtCheck, checkScope('delete:updates'), (req, res) => {
+    updatesStore = updatesStore.filter(u => u.id !== req.params.id);
+    res.status(204).send();
+});
+
+app.get('/api/tasks', jwtCheck, (req, res) => res.json(tasksStore));
+app.post('/api/tasks', jwtCheck, (req, res) => {
+    const newTask = { 
+        id: 't' + Date.now(), 
+        text: req.body.text, 
+        userEmail: req.body.userEmail || 'אנונימי', 
+        isDone: false 
+    };
+    tasksStore.push(newTask);
+    res.status(201).json(newTask);
+});
+app.delete('/api/tasks/:id', jwtCheck, checkScope('delete:tasks'), (req, res) => {
+    tasksStore = tasksStore.filter(t => t.id !== req.params.id);
+    res.status(204).send();
+});
+
+// --- USERS (Auth0 Management) ---
+const getManagementToken = async () => {
+    const response = await fetch(`https://${process.env.AUTH0_M2M_DOMAIN}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            client_id: process.env.AUTH0_M2M_CLIENT_ID,
+            client_secret: process.env.AUTH0_M2M_CLIENT_SECRET,
+            audience: `https://${process.env.AUTH0_M2M_DOMAIN}/api/v2/`,
+            grant_type: 'client_credentials',
+        }),
+    });
+    const data = await response.json();
+    return data.access_token;
+};
+
+app.get('/api/users', jwtCheck, checkScope('read:users'), async (req, res) => {
+    try {
+        const token = await getManagementToken();
+        const usersRes = await fetch(`https://${process.env.AUTH0_M2M_DOMAIN}/api/v2/users`, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        res.json(await usersRes.json());
+    } catch (e) { res.status(500).send(e.message); }
+});
+
+app.listen(PORT, () => console.log(`🚀 Server on port ${PORT}`));

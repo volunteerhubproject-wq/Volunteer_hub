@@ -4,37 +4,31 @@ import { jwtDecode } from 'jwt-decode';
 
 export const usePermission = (requiredPermissions) => {
     const { isAuthenticated, getAccessTokenSilently } = useAuth0();
-    const [userPermissions, setUserPermissions] = React.useState([]);
+    const [userPermissions, setUserPermissions] = React.useState(null); 
 
     React.useEffect(() => {
-        if (!isAuthenticated) return;
+        if (!isAuthenticated) {
+            setUserPermissions([]);
+            return;
+        }
 
         const fetchPermissions = async () => {
             try {
-                const token = await getAccessTokenSilently({
-                    authorizationParams: {
-                        audience: 'https://abiroteam.com/api', 
-                        scope: 'openid profile email read:current_user update:current_user_metadata'
-                    }
-                });
-                
+                const token = await getAccessTokenSilently();
                 const decodedToken = jwtDecode(token);
                 const permissions = decodedToken.permissions || [];
-                
                 setUserPermissions(permissions);
             } catch (error) {
-                console.error("Failed to load permissions for hook:", error);
+                console.error("Failed to load permissions:", error);
                 setUserPermissions([]);
             }
         };
         fetchPermissions();
     }, [isAuthenticated, getAccessTokenSilently]);
 
-    if (!isAuthenticated || userPermissions.length === 0) {
-        return false;
-    }
+    if (userPermissions === null) return false; 
 
     const permissionsArray = Array.isArray(requiredPermissions) ? requiredPermissions : [requiredPermissions];
-
-    return permissionsArray.every(permission => userPermissions.includes(permission));
+    // שינוי ל-some: אם למשתמש יש לפחות אחת מההרשאות הנדרשות
+    return permissionsArray.some(p => userPermissions.includes(p));
 };
